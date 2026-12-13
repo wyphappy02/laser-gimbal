@@ -1,0 +1,17 @@
+{
+  "configurations": [
+    {
+      "name": "Generic",
+      "compileCommands": "${workspaceFolder}/compile_commands.json",
+      "defines": [],
+      "intelliSenseMode": "gcc-arm",
+      "compilerPath": "C:/Renesas/RA/e2studio_v2026-04.2_fsp_v6.5.0/toolchains/gcc_arm/13.2.rel1/bin/arm-none-eabi-gcc.exe",
+      "compilerArgs": [],
+      "browse": {
+        "path": [],
+        "limitSymbolsToIncludedHeaders": true
+      }
+    }
+  ],
+  "version": 4
+}
