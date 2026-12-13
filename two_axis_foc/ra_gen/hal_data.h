@@ -10,8 +10,6 @@
 #include "r_timer_api.h"
 #include "r_sci_i2c.h"
 #include "r_i2c_master_api.h"
-#include "r_dtc.h"
-#include "r_transfer_api.h"
 FSP_HEADER
 /** UART on SCI Instance. */
             extern const uart_instance_t      g_uart9;
@@ -112,12 +110,6 @@ void sci_i2c5_master_callback(i2c_master_callback_args_t * p_args);
 
 extern const sci_i2c_extended_cfg_t g_i2c5_cfg_extend;
 extern sci_i2c_instance_ctrl_t g_i2c5_ctrl;
-/* Transfer on DTC Instance. */
-extern const transfer_instance_t g_transfer0;
-
-/** Access the DTC instance using these structures when calling API functions directly (::p_api is not used). */
-extern dtc_instance_ctrl_t g_transfer0_ctrl;
-extern const transfer_cfg_t g_transfer0_cfg;
 /** UART on SCI Instance. */
             extern const uart_instance_t      g_uart7;
 
