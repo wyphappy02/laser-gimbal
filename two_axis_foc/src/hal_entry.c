@@ -1,29 +1,35 @@
-/*
- * hal_entry.c - 二轴云台编码器验证（串口打印版）
- *
- * 串口：g_uart7（P613 TX / P614 RX），115200 8N1，与板载 CH343 调试口相连
- * 输出格式：
- *   enc1 raw=xxxx mag=x err=x | enc2 raw=xxxx mag=x err=x | loop=xxxx
- *
- * 判断：
- *   err=0 且 raw 随电机转动变化 -> 编码器通信正常
- *   mag=1 -> 磁铁安装正常
- */
-
 #include "hal_data.h"
 #include "uart.h"
 #include "iic.h"
 #include "as5600.h"
+#include "foc_math.h"
+#include "foc_motor.h"
 
 static uart_dev_t g_dbg;
 
-static iic_dev_t g_i2c4_dev;
-static iic_dev_t g_i2c5_dev;
+static iic_dev_t g_i2c4_dev;   /* yaw 编码器 */
+static iic_dev_t g_i2c5_dev;   /* pitch 编码器 */
 
-static as5600_t g_enc1;
-static as5600_t g_enc2;
+static as5600_t g_enc_yaw;
+static as5600_t g_enc_pitch;
 
-/* ================= RASC 生成的回调：转发给 Community 封装 ================= */
+static foc_motor_t g_yaw_motor;
+static foc_motor_t g_pitch_motor;
+
+/* 参数 */
+#define TEST_UQ          (6.0f)      /* 驱动电压 V */
+#define OPENLOOP_HZ      (1.0f)      /* 电角速度频率 Hz */
+#define CTRL_PERIOD_MS   (5U)        /* 控制周期 ms */
+#define PRINT_DIV        (100U)      /* 每 100 次（500ms）打印一次 */
+
+static float wrap_2pi(float a)
+{
+    while (a >= FOC_TWO_PI) { a -= FOC_TWO_PI; }
+    while (a < 0.0f) { a += FOC_TWO_PI; }
+    return a;
+}
+
+/* ================= RASC 回调转发 ================= */
 
 void g_uart7_callback(uart_callback_args_t * p_args)
 {
@@ -50,47 +56,59 @@ void sci_i2c5_master_callback(i2c_master_callback_args_t * p_args)
 void hal_entry(void)
 {
     fsp_err_t err;
-    uint32_t  loop = 0U;
+    float     theta_e = 0.0f;
+    float     omega_e = FOC_TWO_PI * OPENLOOP_HZ;
+    float     dt      = (float) CTRL_PERIOD_MS / 1000.0f;
+    uint32_t  loop    = 0U;
 
-    /* 1. 串口 g_uart7 */
-    err = uart_dev_init(&g_dbg, &g_uart7, &g_uart7_cfg);
+    /* 串口 */
+    (void) uart_dev_init(&g_dbg, &g_uart7, &g_uart7_cfg);
+
+    /* I2C + 编码器 */
+    (void) iic_dev_init(&g_i2c4_dev, &g_i2c4, &g_i2c4_cfg);
+    (void) iic_dev_init(&g_i2c5_dev, &g_i2c5, &g_i2c5_cfg);
+    (void) as5600_init(&g_enc_yaw, &g_i2c4_dev);
+    (void) as5600_init(&g_enc_pitch, &g_i2c5_dev);
+
+    /* 驱动 */
+    err = foc_motor_init(&g_yaw_motor,
+                         &g_timer4, &g_timer4_cfg,
+                         &g_timer5, &g_timer5_cfg,
+                         &g_timer6, &g_timer6_cfg,
+                         BSP_IO_PORT_07_PIN_07,
+                         &g_enc_yaw, 7.0f, 12.0f);
     FSP_PARAMETER_NOT_USED(err);
 
-    /* 2. 两路 I2C */
-    err = iic_dev_init(&g_i2c4_dev, &g_i2c4, &g_i2c4_cfg);
+    err = foc_motor_init(&g_pitch_motor,
+                         &g_timer7, &g_timer7_cfg,
+                         &g_timer8, &g_timer8_cfg,
+                         &g_timer9, &g_timer9_cfg,
+                         BSP_IO_PORT_07_PIN_08,
+                         &g_enc_pitch, 7.0f, 12.0f);
     FSP_PARAMETER_NOT_USED(err);
 
-    err = iic_dev_init(&g_i2c5_dev, &g_i2c5, &g_i2c5_cfg);
-    FSP_PARAMETER_NOT_USED(err);
+    uart_dev_puts(&g_dbg, "\r\n=== FOC stage 2: open-loop spin ===\r\n");
 
-    /* 3. 两个编码器，地址都是 0x36，各占一路 I2C */
-    as5600_init(&g_enc1, &g_i2c4_dev);
-    as5600_init(&g_enc2, &g_i2c5_dev);
-
-    uart_dev_puts(&g_dbg, "\r\n=== AS5600 encoder test ===\r\n");
+    foc_motor_enable(&g_yaw_motor, false);
+    foc_motor_enable(&g_pitch_motor, true);
 
     for (;;)
     {
-        uint16_t  raw1 = 0U;
-        uint16_t  raw2 = 0U;
-        bool      ok1  = false;
-        bool      ok2  = false;
-        fsp_err_t e1;
-        fsp_err_t e2;
+        theta_e = wrap_2pi(theta_e + omega_e * dt);
 
-        e1 = as5600_read_raw(&g_enc1, &raw1);
-        e2 = as5600_read_raw(&g_enc2, &raw2);
+        foc_motor_lock(&g_pitch_motor, TEST_UQ, theta_e);
 
-        (void) as5600_magnet_ok(&g_enc1, &ok1);
-        (void) as5600_magnet_ok(&g_enc2, &ok2);
+        if ((loop % PRINT_DIV) == 0U)
+        {
+            uint16_t raw_pitch = 0U;
 
-        uart_dev_printf(&g_dbg,
-                        "enc1 raw=%4u mag=%u err=%d | enc2 raw=%4u mag=%u err=%d | loop=%lu\r\n",
-                        (unsigned) raw1, ok1 ? 1U : 0U, (int) e1,
-                        (unsigned) raw2, ok2 ? 1U : 0U, (int) e2,
-                        (unsigned long) loop);
+            (void) as5600_read_raw(&g_enc_pitch, &raw_pitch);
+
+            uart_dev_printf(&g_dbg, "pitch raw=%4u | loop=%lu\r\n",
+                            (unsigned) raw_pitch, (unsigned long) loop);
+        }
 
         loop++;
-        R_BSP_SoftwareDelay(500, BSP_DELAY_UNITS_MILLISECONDS);
+        R_BSP_SoftwareDelay(CTRL_PERIOD_MS, BSP_DELAY_UNITS_MILLISECONDS);
     }
 }
